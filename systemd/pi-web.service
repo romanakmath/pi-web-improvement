@@ -1,0 +1,20 @@
+[Unit]
+Description=Pi Web
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=__USER__
+Group=__USER__
+Environment=HOME=__HOME__
+Environment=PI_AGENT_DIR=__AGENT_DIR__
+Environment=PI_WEB_NO_OPEN=1
+Environment=PI_WEB_IDLE_TIMEOUT_MS=0
+Environment=PI_WEB_ALLOWED_HOSTS=__ALLOWED_HOSTS__
+ExecStartPre=+__PI_WEB_BIN__/pi-web-apply-overlays-linux.sh
+ExecStart=/usr/local/bin/pi-web --port 30141 --hostname 127.0.0.1
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

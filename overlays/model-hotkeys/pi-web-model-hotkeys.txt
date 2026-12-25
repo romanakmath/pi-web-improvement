@@ -1,0 +1,12 @@
+# Model hotkeys for pi-web (served as /pi-web-model-hotkeys.txt).
+#
+#   <key> = <provider>/<modelId> [@ <thinkingLevel>]
+#
+# key: cmd / ctrl / alt / shift joined by +, then the key (cmd+1, cmd+shift+2, ctrl+alt+h).
+# thinkingLevel: one of the model's levels (off minimal low medium high xhigh max) or auto.
+# Lines starting with # are comments. Live after the apply script copies this file
+# into public/ (page reload at most, no pi-web restart needed once the overlay is live).
+
+cmd+1 = meridian-agy/gemini-helium @ xhigh
+cmd+2 = zai/glm-5.4 @ max
+cmd+3 = zai/glm-5.3-flash @ max

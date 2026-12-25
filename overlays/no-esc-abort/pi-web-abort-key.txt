@@ -1,0 +1,11 @@
+# Keyboard abort for pi-web. No binding = no key cancels a running prompt.
+# The Stop button still works (mouse, touch, or Enter/Space when it is focused).
+#
+# To enable a chord later, put ONE binding on its own line and restart pi-web
+# (or re-run pi-web-apply-no-esc-abort-overlay.sh and reload the page).
+# Modifiers: ctrl, alt, shift, meta. cmd and command are meta.
+# The chord aborts the focused chat, or the main one if focus is elsewhere,
+# through the app's own Stop path (including a running shell).
+#
+# ctrl+shift+x
+# meta+escape

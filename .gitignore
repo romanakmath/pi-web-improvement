@@ -1,0 +1,7 @@
+# Secrets and machine-local config never enter git
+*.key
+.env
+local.env
+pi-web.env
+pi-web-dictate-key.txt
+.DS_Store
