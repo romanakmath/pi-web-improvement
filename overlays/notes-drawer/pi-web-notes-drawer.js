@@ -481,7 +481,7 @@
   const frame = document.createElement("iframe");
   frame.id = "pwnd-frame";
   frame.title = "pi-web-notes";
-  frame.allow = "clipboard-read; clipboard-write";
+  frame.allow = "clipboard-read; clipboard-write; microphone";
 
   drawer.append(resizer, bar, frame);
 
