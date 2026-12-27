@@ -81,8 +81,8 @@
       #pw-dictate-btn {
         position: fixed;
         z-index: 940;
-        width: 38px;
-        height: 38px;
+        width: 44px;
+        height: 44px;
         display: none;
         align-items: center;
         justify-content: center;
@@ -96,6 +96,28 @@
         touch-action: manipulation;
         -webkit-tap-highlight-color: transparent;
         transition: background 0.15s, border-color 0.15s, color 0.15s, opacity 0.15s;
+      }
+      #pw-dictate-btn svg {
+        width: 20px;
+        height: 20px;
+      }
+      #pw-dictate-btn.is-listening svg {
+        width: 16px;
+        height: 16px;
+      }
+      @media (max-width: 959px), (pointer: coarse) {
+        #pw-dictate-btn {
+          width: 52px;
+          height: 52px;
+        }
+        #pw-dictate-btn svg {
+          width: 24px;
+          height: 24px;
+        }
+        #pw-dictate-btn.is-listening svg {
+          width: 20px;
+          height: 20px;
+        }
       }
       #pw-dictate-btn:hover { background: var(--bg-hover, #e8e8e8); }
       #pw-dictate-btn.is-listening {
@@ -116,7 +138,7 @@
         position: fixed;
         z-index: 941;
         display: none;
-        max-width: min(320px, calc(100vw - 68px));
+        max-width: min(320px, calc(100vw - 84px));
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -218,17 +240,18 @@
     const vw = vv ? vv.width : window.innerWidth;
     const vLeft = vv ? vv.offsetLeft : 0;
     const vTop = vv ? vv.offsetTop : 0;
-    const right = Math.max(8, Math.round(vLeft + vw - r.right));
-    const top = Math.max(Math.round(vTop + 8), Math.round(r.top - 44));
-
     btnEl.style.display = "inline-flex";
+    const btnSize = Math.round(btnEl.getBoundingClientRect().width) || 44;
+    const right = Math.max(8, Math.round(vLeft + vw - r.right));
+    const top = Math.max(Math.round(vTop + 8), Math.round(r.top - (btnSize + 8)));
+
     btnEl.style.right = `${right}px`;
     btnEl.style.top = `${top}px`;
 
     if (badgeEl) {
       badgeEl.style.bottom = "";
-      badgeEl.style.right = `${right + 46}px`;
-      badgeEl.style.top = `${top + 4}px`;
+      badgeEl.style.right = `${right + btnSize + 8}px`;
+      badgeEl.style.top = `${top + Math.max(0, Math.round((btnSize - 28) / 2))}px`;
     }
   };
 
