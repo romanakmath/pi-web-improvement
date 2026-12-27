@@ -1,21 +1,26 @@
 /**
- * Pi Web dictation + speak shortcuts. Loaded into the pi-web page.
- * Client-side dictation: the browser captures the mic and streams 16 kHz
- * PCM16 straight to Deepgram; finals go into the page editor. This is what
- * makes dictation work when pi runs on a headless server (no `rec` there).
+ * Pi Web dictation + speak shortcuts + tap-to-dictate mic button.
+ * Loaded into the pi-web page.
  *
- * Dictate: Option+M / Cmd+D / Ctrl+Shift+D / Cmd+Shift+D
+ * Backend selection (auto-detected, no hardcoded private hostnames):
+ *   1. Remote origin (e.g. Tailscale HTTPS): <origin>/asr/health -> <origin>/asr/transcribe
+ *   2. Local machine: http://127.0.0.1:31046/health -> http://127.0.0.1:31046/transcribe
+ *   3. Fallback: browser streams 16 kHz PCM16 straight to Deepgram using
+ *      /pi-web-dictate-key.txt (tailnet-only, same as pi-web itself).
+ *
+ * Dictate: tap the floating mic button above the composer, or press
+ *          Option+M / Cmd+D / Ctrl+Shift+D / Cmd+Shift+D
  * Speak last reply: Option+S (server-side /speak prompt, unchanged)
- * Key source: /pi-web-dictate-key.txt (deployed next to this file by the
- * overlay; reachable only inside the tailnet, same as pi-web itself).
  */
 (() => {
   if (window.__piWebDictate) return;
   window.__piWebDictate = true;
 
   // ---------------- state ----------------
+  let mode = "idle";       // "idle" | "pending" | "local" | "deepgram"
   let listening = false;
   let stopping = false;
+  let starting = false;
   let speakBusy = false;
   let mediaStream = null;
   let audioCtx = null;
@@ -23,16 +28,27 @@
   let sourceNode = null;
   let ws = null;
   let finals = [];
-  let badgeEl = null;
+  let startupBuffer = [];  // Int16Array chunks buffered while backend probe runs
+  let pendingAudio = [];   // ArrayBuffer chunks buffered while Deepgram connects
+  let pcmBuffer = [];      // Int16Array chunks captured for local/server WAV upload
+  let localBase = null;    // resolved ASR server base URL (cached only on success)
+  let probeInFlight = null;
   let stopTimer = null;
-  let starting = false;
-  let pendingAudio = [];
-  let localMode = false;   // true = local Musci on this machine
-  let pcmBuffer = [];      // Int16Array chunks captured for local mode
-  let localOK = false;     // health probe result, cached per page load
-  let localProbed = false;
+  let badgeTimer = null;
+  let badgeEl = null;
+  let btnEl = null;
+  let observedComposer = null;
+  let composerObserver = null;
+  let posRaf = 0;
 
-  const MUSCI_URL = "http://127.0.0.1:31046";
+  const isLocalHost =
+    location.hostname === "127.0.0.1" ||
+    location.hostname === "localhost" ||
+    location.hostname === "[::1]";
+  const LOCAL_CANDIDATES = isLocalHost
+    ? ["http://127.0.0.1:31046"]
+    : [`${location.origin}/asr`, "http://127.0.0.1:31046"];
+  const MAX_PCM_CHUNKS = 2300; // 2048 samples/chunk @ 16 kHz ~= 294 s (under 300 s cap)
 
   const DG_WS =
     "wss://api.deepgram.com/v1/listen" +
@@ -45,25 +61,85 @@
     "&punctuate=true" +
     "&endpointing=300";
 
-  // ---------------- ui ----------------
-  const showBadge = (text) => {
-    if (!badgeEl) {
-      badgeEl = document.createElement("div");
-      badgeEl.style.cssText =
-        "position:fixed;right:16px;bottom:16px;z-index:99999;" +
-        "background:#111827;color:#f9fafb;border:1px solid #374151;border-radius:8px;" +
-        "padding:6px 12px;font:12px/1.4 system-ui,sans-serif;box-shadow:0 4px 12px rgba(0,0,0,.35)";
-      document.body.appendChild(badgeEl);
-    }
-    badgeEl.textContent = text;
-    badgeEl.style.display = "block";
-  };
-  const hideBadge = () => {
-    if (badgeEl) badgeEl.style.display = "none";
+  // ---------------- icons & styles ----------------
+  const MIC_SVG =
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<rect x="9" y="2" width="6" height="11" rx="3"/>' +
+    '<path d="M5 10v1a7 7 0 0 0 14 0v-1"/>' +
+    '<line x1="12" y1="18" x2="12" y2="22"/>' +
+    '<line x1="8" y1="22" x2="16" y2="22"/></svg>';
+  const STOP_SVG =
+    '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">' +
+    '<rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/></svg>';
+
+  const ensureStyles = () => {
+    if (document.getElementById("pw-dictate-style")) return;
+    const style = document.createElement("style");
+    style.id = "pw-dictate-style";
+    style.textContent = `
+      #pw-dictate-btn {
+        position: fixed;
+        z-index: 940;
+        width: 38px;
+        height: 38px;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+        border-radius: 999px;
+        border: 1px solid color-mix(in srgb, var(--text, #1a1a1a) 20%, var(--border, #d0d7de));
+        background: var(--bg-panel, #f5f5f5);
+        color: var(--text, #1a1a1a);
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+        cursor: pointer;
+        touch-action: manipulation;
+        -webkit-tap-highlight-color: transparent;
+        transition: background 0.15s, border-color 0.15s, color 0.15s, opacity 0.15s;
+      }
+      #pw-dictate-btn:hover { background: var(--bg-hover, #e8e8e8); }
+      #pw-dictate-btn.is-listening {
+        background: #dc2626;
+        border-color: #b91c1c;
+        color: #ffffff;
+        animation: pw-dictate-pulse 1.4s ease-in-out infinite;
+      }
+      #pw-dictate-btn.is-busy {
+        opacity: 0.65;
+        cursor: wait;
+      }
+      @keyframes pw-dictate-pulse {
+        0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.45), 0 2px 10px rgba(0, 0, 0, 0.16); }
+        50% { box-shadow: 0 0 0 7px rgba(220, 38, 38, 0), 0 2px 10px rgba(0, 0, 0, 0.16); }
+      }
+      #pw-dictate-badge {
+        position: fixed;
+        z-index: 941;
+        display: none;
+        max-width: min(320px, calc(100vw - 68px));
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        background: #111827;
+        color: #f9fafb;
+        border: 1px solid #374151;
+        border-radius: 8px;
+        padding: 6px 10px;
+        font: 12px/1.35 system-ui, -apple-system, sans-serif;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+        pointer-events: none;
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
   };
 
-  // ---------------- editor insertion ----------------
+  // ---------------- ui & positioning ----------------
   const pickEditor = () => {
+    const exact = document.querySelector("textarea.chat-input-textarea");
+    if (exact) {
+      const r = exact.getBoundingClientRect();
+      if (r.width >= 40 && r.height >= 16) return exact;
+    }
     const list = Array.from(document.querySelectorAll("textarea"));
     let best = null;
     for (const ta of list) {
@@ -74,6 +150,154 @@
     return best;
   };
 
+  const composerBox = (ta) => ta.closest(".chat-composer-row") || ta.parentElement || ta;
+
+  const isOwnedNode = (node) => {
+    if (!node || node.nodeType !== 1) return false;
+    return (
+      node === btnEl ||
+      node === badgeEl ||
+      node.id === "pw-dictate-style"
+    );
+  };
+
+  const setBtnState = (state) => {
+    if (!btnEl) return;
+    btnEl.classList.toggle("is-listening", state === "listening");
+    btnEl.classList.toggle("is-busy", state === "starting" || state === "transcribing");
+    btnEl.disabled = state === "starting" || state === "transcribing";
+    if (state === "listening") {
+      btnEl.innerHTML = STOP_SVG;
+      btnEl.setAttribute("aria-label", "Stop dictation");
+      btnEl.title = "Stop and transcribe (Option+M)";
+    } else if (state === "starting") {
+      btnEl.innerHTML = MIC_SVG;
+      btnEl.setAttribute("aria-label", "Starting microphone");
+      btnEl.title = "Starting microphone";
+    } else if (state === "transcribing") {
+      btnEl.innerHTML = MIC_SVG;
+      btnEl.setAttribute("aria-label", "Transcribing");
+      btnEl.title = "Transcribing";
+    } else {
+      btnEl.innerHTML = MIC_SVG;
+      btnEl.setAttribute("aria-label", "Dictate");
+      btnEl.title = "Dictate (Option+M)";
+    }
+  };
+
+  const positionUI = () => {
+    posRaf = 0;
+    if (!btnEl) return;
+    const ta = pickEditor();
+    if (!ta) {
+      btnEl.style.display = "none";
+      if (observedComposer && composerObserver) {
+        composerObserver.disconnect();
+        observedComposer = null;
+      }
+      if (badgeEl && badgeEl.style.display === "block") {
+        badgeEl.style.top = "";
+        badgeEl.style.right = "16px";
+        badgeEl.style.bottom = "16px";
+      }
+      return;
+    }
+
+    const box = composerBox(ta);
+    if (box !== observedComposer) {
+      if (composerObserver) composerObserver.disconnect();
+      if (typeof ResizeObserver === "function") {
+        composerObserver = new ResizeObserver(schedulePosition);
+        composerObserver.observe(box);
+      }
+      observedComposer = box;
+    }
+
+    const r = box.getBoundingClientRect();
+    const vv = window.visualViewport;
+    const vw = vv ? vv.width : window.innerWidth;
+    const vLeft = vv ? vv.offsetLeft : 0;
+    const vTop = vv ? vv.offsetTop : 0;
+    const right = Math.max(8, Math.round(vLeft + vw - r.right));
+    const top = Math.max(Math.round(vTop + 8), Math.round(r.top - 44));
+
+    btnEl.style.display = "inline-flex";
+    btnEl.style.right = `${right}px`;
+    btnEl.style.top = `${top}px`;
+
+    if (badgeEl) {
+      badgeEl.style.bottom = "";
+      badgeEl.style.right = `${right + 46}px`;
+      badgeEl.style.top = `${top + 4}px`;
+    }
+  };
+
+  const schedulePosition = () => {
+    if (posRaf) return;
+    posRaf = requestAnimationFrame(positionUI);
+  };
+
+  const showBadge = (text, autoHideMs = 0) => {
+    clearTimeout(badgeTimer);
+    badgeTimer = null;
+    if (!badgeEl) {
+      ensureStyles();
+      badgeEl = document.createElement("div");
+      badgeEl.id = "pw-dictate-badge";
+      badgeEl.setAttribute("role", "status");
+      badgeEl.setAttribute("aria-live", "polite");
+      (document.body || document.documentElement).appendChild(badgeEl);
+    }
+    badgeEl.textContent = text;
+    badgeEl.style.display = "block";
+    positionUI();
+    if (autoHideMs > 0) {
+      badgeTimer = setTimeout(hideBadge, autoHideMs);
+    }
+  };
+
+  const hideBadge = () => {
+    clearTimeout(badgeTimer);
+    badgeTimer = null;
+    if (badgeEl) badgeEl.style.display = "none";
+  };
+
+  const mountButton = () => {
+    if (btnEl || !document.body) return;
+    ensureStyles();
+    btnEl = document.createElement("button");
+    btnEl.id = "pw-dictate-btn";
+    btnEl.type = "button";
+    setBtnState("idle");
+    btnEl.addEventListener("mousedown", (e) => {
+      // Keep focus in the prompt textarea when clicking on desktop.
+      e.preventDefault();
+    });
+    btnEl.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      toggle();
+    });
+    document.body.appendChild(btnEl);
+
+    window.addEventListener("resize", schedulePosition, { passive: true });
+    window.addEventListener("scroll", schedulePosition, { passive: true, capture: true });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", schedulePosition, { passive: true });
+      window.visualViewport.addEventListener("scroll", schedulePosition, { passive: true });
+    }
+    const mo = new MutationObserver((records) => {
+      for (const rec of records) {
+        if (isOwnedNode(rec.target)) continue;
+        schedulePosition();
+        return;
+      }
+    });
+    mo.observe(document.body, { childList: true, subtree: true });
+    positionUI();
+  };
+
+  // ---------------- editor insertion ----------------
   const insertIntoEditor = (text) => {
     const ta = pickEditor();
     if (!ta) {
@@ -91,8 +315,53 @@
     try {
       ta.setSelectionRange(next.length, next.length);
     } catch {}
+    schedulePosition();
     return true;
   };
+
+  // ---------------- helpers ----------------
+  const fetchWithTimeout = async (url, init, timeoutMs) => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...init, signal: ctrl.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const probeUrl = async (base, timeoutMs) => {
+    try {
+      const r = await fetchWithTimeout(`${base}/health`, { cache: "no-store" }, timeoutMs);
+      if (!r.ok) return false;
+      const ct = (r.headers.get("content-type") || "").toLowerCase();
+      if (!ct.includes("application/json")) return false;
+      const data = await r.json();
+      return Boolean(data && data.ok === true);
+    } catch {
+      return false;
+    }
+  };
+
+  const probeLocal = async () => {
+    if (localBase) return localBase;
+    if (probeInFlight) return probeInFlight;
+    probeInFlight = (async () => {
+      for (const base of LOCAL_CANDIDATES) {
+        if (await probeUrl(base, 1200)) {
+          localBase = base;
+          return base;
+        }
+      }
+      return null;
+    })().finally(() => {
+      probeInFlight = null;
+    });
+    return probeInFlight;
+  };
+
+  // Warm the probe right after page load (never caches failure permanently).
+  probeLocal().catch(() => {});
 
   // ---------------- teardown ----------------
   const teardownAudio = () => {
@@ -111,7 +380,7 @@
     workletNode = sourceNode = mediaStream = audioCtx = null;
   };
 
-  const finish = () => {
+  const resetCapture = () => {
     clearTimeout(stopTimer);
     stopTimer = null;
     teardownAudio();
@@ -121,27 +390,29 @@
       } catch {}
       ws = null;
     }
-    const text = finals.join(" ").replace(/\s+/g, " ").trim();
+    finals = [];
+    startupBuffer = [];
+    pendingAudio = [];
+    pcmBuffer = [];
+    mode = "idle";
     listening = false;
     stopping = false;
+    starting = false;
+    setBtnState("idle");
+  };
+
+  const finishDeepgram = () => {
+    const text = finals.join(" ").replace(/\s+/g, " ").trim();
+    resetCapture();
     if (text) {
       insertIntoEditor(text);
       hideBadge();
     } else {
-      showBadge("no speech detected");
-      setTimeout(hideBadge, 2000);
+      showBadge("no speech detected", 2000);
     }
-    finals = [];
-    pendingAudio = [];
   };
 
-  // ---------------- dictation ----------------
-  // Startup used to be strictly serial (fetch key -> getUserMedia -> worklet
-  // -> open Deepgram socket), so the badge only appeared after the SUM of all
-  // round trips — the Deepgram TCP+TLS handshake alone measures 0.5-0.9s.
-  // Now mic setup, key load and socket handshake run in parallel and the key
-  // is cached, so startup costs roughly max(mic spin-up, handshake) and the
-  // key fetch is free after the first press.
+  // ---------------- Deepgram key ----------------
   let cachedKey = null;
   const loadKey = async () => {
     if (cachedKey) return cachedKey;
@@ -152,15 +423,15 @@
     cachedKey = key;
     return key;
   };
-  // Warm the key (and the browser's DNS/TLS path to api.deepgram.com) right
-  // after page load, before the first keypress.
-  loadKey().catch(() => {});
 
+  // ---------------- mic capture ----------------
   const setupMic = async () => {
     if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) {
       throw new Error("browser has no mic capture (AudioWorklet)");
     }
 
+    // Create & resume AudioContext synchronously inside the tap/key gesture
+    // so iOS Safari does not suspend audio capture across async awaits.
     let recCtx;
     try {
       recCtx = new AudioContext({ sampleRate: 16000 });
@@ -168,24 +439,27 @@
       recCtx = new AudioContext();
     }
     audioCtx = recCtx;
-    // The keydown that starts dictation is a user gesture, so a resume()
-    // request here is honoured immediately instead of leaving us muted.
     if (recCtx.state === "suspended") {
-      try {
-        await recCtx.resume();
-      } catch {}
+      recCtx.resume().catch(() => {});
     }
 
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
     });
     mediaStream = stream;
+    if (recCtx.state === "suspended") {
+      await recCtx.resume().catch(() => {});
+    }
 
+    // Downsample (box-car average) from native sampleRate (often 48 kHz on iOS)
+    // to 16 kHz mono Int16 PCM chunks.
     const workletCode = `
       class PCMCapture extends AudioWorkletProcessor {
         constructor() {
           super();
           this.frac = 0;
+          this.acc = 0;
+          this.cnt = 0;
           this.buf = new Int16Array(2048);
           this.n = 0;
         }
@@ -194,10 +468,15 @@
           if (!ch || !ch.length) return true;
           const ratio = sampleRate / 16000;
           for (let i = 0; i < ch.length; i++) {
-            this.frac += ratio;
-            while (this.frac >= 1) {
-              this.frac -= 1;
-              const s = Math.max(-1, Math.min(1, ch[i]));
+            this.acc += ch[i];
+            this.cnt += 1;
+            this.frac += 1;
+            while (this.frac >= ratio) {
+              this.frac -= ratio;
+              const raw = this.cnt > 0 ? this.acc / this.cnt : ch[i];
+              this.acc = 0;
+              this.cnt = 0;
+              const s = Math.max(-1, Math.min(1, raw));
               this.buf[this.n++] = s < 0 ? s * 0x8000 : s * 0x7fff;
               if (this.n === this.buf.length) {
                 this.port.postMessage(this.buf.slice(0));
@@ -211,23 +490,33 @@
       registerProcessor("pcm-capture", PCMCapture);
     `;
     const blobUrl = URL.createObjectURL(new Blob([workletCode], { type: "application/javascript" }));
-    await recCtx.audioWorklet.addModule(blobUrl);
-    URL.revokeObjectURL(blobUrl);
+    try {
+      await recCtx.audioWorklet.addModule(blobUrl);
+    } finally {
+      URL.revokeObjectURL(blobUrl);
+    }
 
     sourceNode = recCtx.createMediaStreamSource(stream);
     workletNode = new AudioWorkletNode(recCtx, "pcm-capture");
     workletNode.port.onmessage = (ev) => {
-      if (localMode) {
-        pcmBuffer.push(new Int16Array(ev.data));
-        if (pcmBuffer.length > 4000) pcmBuffer.shift(); // cap ~3.5 min
+      const chunk = new Int16Array(ev.data);
+      if (mode === "pending") {
+        startupBuffer.push(chunk);
+        if (startupBuffer.length > 150) startupBuffer.shift();
         return;
       }
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(ev.data);
-      } else if (ws) {
-        // Socket still handshaking: buffer so the first words survive.
-        pendingAudio.push(ev.data);
-        if (pendingAudio.length > 150) pendingAudio.shift(); // cap ~5s
+      if (mode === "local") {
+        pcmBuffer.push(chunk);
+        if (pcmBuffer.length > MAX_PCM_CHUNKS) pcmBuffer.shift();
+        return;
+      }
+      if (mode === "deepgram") {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(chunk.buffer);
+        } else if (ws) {
+          pendingAudio.push(chunk.buffer);
+          if (pendingAudio.length > 150) pendingAudio.shift();
+        }
       }
     };
     sourceNode.connect(workletNode);
@@ -243,7 +532,7 @@
         reject(new Error("ws open timeout"));
       }, 8000);
       const sock = new WebSocket(DG_WS, ["token", key]);
-      ws = sock; // assign early so stopListening/teardown can reach it
+      ws = sock;
       sock.binaryType = "arraybuffer";
 
       sock.addEventListener("message", (ev) => {
@@ -256,7 +545,7 @@
         } catch {}
       });
       sock.addEventListener("close", () => {
-        if (stopping) finish();
+        if (stopping) finishDeepgram();
       });
       sock.addEventListener("error", () => {
         if (!settled) {
@@ -266,16 +555,14 @@
           return;
         }
         if (!stopping) {
-          showBadge("Deepgram WebSocket error");
-          setTimeout(hideBadge, 3000);
-          finish();
+          resetCapture();
+          showBadge("Deepgram WebSocket error", 3000);
         }
       });
       sock.addEventListener("open", () => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        // Flush audio captured while the handshake was in flight.
         for (const chunk of pendingAudio) {
           try {
             sock.send(chunk);
@@ -285,20 +572,6 @@
         resolve(sock);
       });
     });
-
-  const probeLocal = async () => {
-    if (localProbed) return localOK;
-    localProbed = true;
-    try {
-      const r = await fetch(`${MUSCI_URL}/health`, { signal: AbortSignal.timeout(700) });
-      localOK = r.ok;
-    } catch {
-      localOK = false;
-    }
-    return localOK;
-  };
-  // Warm the probe right after page load so the first press has the answer.
-  probeLocal().catch(() => {});
 
   const encodeWav = (chunks, sampleRate) => {
     let samples = 0;
@@ -313,8 +586,8 @@
     w(8, "WAVE");
     w(12, "fmt ");
     v.setUint32(16, 16, true);
-    v.setUint16(20, 1, true);        // PCM
-    v.setUint16(22, 1, true);        // mono
+    v.setUint16(20, 1, true);
+    v.setUint16(22, 1, true);
     v.setUint32(24, sampleRate, true);
     v.setUint32(28, sampleRate * 2, true);
     v.setUint16(32, 2, true);
@@ -332,57 +605,76 @@
   };
 
   const finishLocal = async () => {
-    teardownAudio();
+    const base = localBase;
     const chunks = pcmBuffer;
     pcmBuffer = [];
+    teardownAudio();
     const total = chunks.reduce((n, c) => n + c.length, 0);
     if (!total) {
-      showBadge("no speech detected");
-      setTimeout(hideBadge, 2000);
-      listening = false;
-      stopping = false;
+      resetCapture();
+      showBadge("no speech detected", 2000);
       return;
     }
-    showBadge("transcribing (local)\u2026");
+    setBtnState("transcribing");
+    showBadge("transcribing\u2026");
+    let gotHttpResponse = false;
     try {
-      const res = await fetch(`${MUSCI_URL}/transcribe`, {
-        method: "POST",
-        headers: { "Content-Type": "audio/wav" },
-        body: encodeWav(chunks, 16000),
-        signal: AbortSignal.timeout(60000),
-      });
-      if (!res.ok) throw new Error(`local ASR HTTP ${res.status}`);
+      const res = await fetchWithTimeout(
+        `${base}/transcribe`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "audio/wav" },
+          body: encodeWav(chunks, 16000),
+        },
+        60000,
+      );
+      gotHttpResponse = true;
+      if (!res.ok) throw new Error(`ASR HTTP ${res.status}`);
       const data = await res.json();
       const text = (data.text || "").replace(/\s+/g, " ").trim();
+      resetCapture();
       if (text) {
         insertIntoEditor(text);
         hideBadge();
       } else {
-        showBadge("no speech detected");
-        setTimeout(hideBadge, 2000);
+        showBadge("no speech detected", 2000);
       }
     } catch (e) {
-      showBadge(`local ASR failed: ${e && e.message ? e.message : e}`);
-      setTimeout(hideBadge, 3500);
+      if (!gotHttpResponse) localBase = null;
+      resetCapture();
+      showBadge(`ASR failed: ${e && e.message ? e.message : e}`, 3500);
     }
-    listening = false;
-    stopping = false;
   };
 
   const startListening = async () => {
     starting = true;
+    mode = "pending";
+    startupBuffer = [];
+    pcmBuffer = [];
+    pendingAudio = [];
+    finals = [];
+    setBtnState("starting");
     showBadge("starting mic\u2026");
     try {
-      localMode = await probeLocal();
-      if (localMode) {
-        await setupMic();
+      // Start mic inside the user gesture in parallel with the server probe.
+      const [, resolvedBase] = await Promise.all([setupMic(), probeLocal()]);
+      if (resolvedBase) {
+        mode = "local";
+        pcmBuffer = startupBuffer;
+        startupBuffer = [];
         listening = true;
-        showBadge("\u25CF listening (local Musci)\u2026  (Option+M to stop)");
+        setBtnState("listening");
+        const label = resolvedBase.startsWith(location.origin) ? "server" : "local";
+        showBadge(`\u25CF listening (${label})\u2026`);
       } else {
-        // Mic and Deepgram socket in parallel; only the socket needs the key.
-        await Promise.all([setupMic(), loadKey().then(openDeepgram)]);
+        mode = "deepgram";
+        const buffered = startupBuffer;
+        startupBuffer = [];
+        for (const chunk of buffered) pendingAudio.push(chunk.buffer);
+        await loadKey().then(openDeepgram);
         listening = true;
-        showBadge("\u25CF listening (Deepgram)\u2026  (Option+M to stop)");
+        setBtnState("listening");
+        showBadge("\u25CF listening (Deepgram)\u2026");
       }
     } finally {
       starting = false;
@@ -391,8 +683,9 @@
 
   const stopListening = () => {
     stopping = true;
+    setBtnState("transcribing");
     showBadge("finalizing\u2026");
-    if (localMode) {
+    if (mode === "local") {
       finishLocal();
       return;
     }
@@ -400,15 +693,13 @@
       try {
         ws.send(JSON.stringify({ type: "CloseStream" }));
       } catch {}
-      stopTimer = setTimeout(finish, 3000);
+      stopTimer = setTimeout(finishDeepgram, 3000);
     } else {
-      finish();
+      finishDeepgram();
     }
   };
 
   const toggle = async () => {
-    // `starting` guards the startup window: without it a second press during
-    // startup used to run startListening() again (double mic + double socket).
     if (starting || stopping) return;
     if (listening) {
       stopListening();
@@ -418,9 +709,8 @@
       await startListening();
     } catch (e) {
       console.warn("[pi-web-dictate]", e);
-      showBadge(`dictate failed: ${e && e.message ? e.message : e}`);
-      setTimeout(hideBadge, 3000);
-      finish();
+      resetCapture();
+      showBadge(`dictate failed: ${e && e.message ? e.message : e}`, 3500);
     }
   };
 
@@ -480,4 +770,11 @@
     },
     true,
   );
+
+  // ---------------- boot ----------------
+  if (document.body) {
+    mountButton();
+  } else {
+    document.addEventListener("DOMContentLoaded", mountButton, { once: true });
+  }
 })();
