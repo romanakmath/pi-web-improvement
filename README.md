@@ -32,7 +32,7 @@ the JS into `<pi-web>/public/` and injects a `<script defer>` into the prerender
 | `dictate` | Deepgram dictation (`pi-web-apply-dictate-overlay-linux.sh` for a systemd host) |
 | `dirpicker-enhance` | directory picker: fetch timeout + path autocomplete |
 | `no-esc-abort` | no key cancels a running prompt unless a chord is set in `pi-web-abort-key.txt` (empty now); the Stop button is unchanged; Escape still closes menus and dialogs |
-| `model-hotkeys` | keyboard model switching, e.g. `cmd+1` → Helium xhigh, `cmd+2` → GLM 5.4 max, `cmd+3` → GLM 5.3 Flash max; bindings in `pi-web-model-hotkeys.txt` (`<key> = <provider>/<model> [@ <level>]`, one per line) |
+| `model-hotkeys` | keyboard model switching, e.g. `cmd+1` → Helium xhigh, `cmd+2` → GLM 5.4 max, `cmd+3` → GLM 5.3 Flash max, `cmd+4` → Neon xhigh; bindings in `pi-web-model-hotkeys.txt` (`<key> = <provider>/<model> [@ <level>]`, one per line) |
 | `notes-drawer` | toggle button + resizable `<iframe>` drawer embedding the independent `pi-web-notes` server (`127.0.0.1:30142` locally, `/notes/` on Tailscale) + `postMessage` composer-insert & vault-note link routing (plain click → drawer, Cmd/Ctrl/middle-click → new tab; config fetched from `/api/config`; never hijacks non-notes or when `pi-web-notes` is down) |
 
 ## Design invariant (single owner)

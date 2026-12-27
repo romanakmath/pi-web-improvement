@@ -122,6 +122,7 @@ try {
   await pressAndExpect("1", "Digit1", 49, "meridian-agy", "gemini-helium", "xhigh", "cmd+1 switched the agent to meridian-agy/gemini-helium · xhigh");
   await pressAndExpect("2", "Digit2", 50, "zai", "glm-5.4", "max", "cmd+2 switched the agent to zai/glm-5.4 · max");
   await pressAndExpect("3", "Digit3", 51, "zai", "glm-5.3-flash", "max", "cmd+3 switched the agent to zai/glm-5.3-flash · max");
+  await pressAndExpect("4", "Digit4", 52, "meridian-agy", "gemini-4-neon", "xhigh", "cmd+4 switched the agent to meridian-agy/gemini-4-neon · xhigh");
 
   // --- three chords within milliseconds: queued, each judged after it settles ----
   let s;
@@ -138,10 +139,10 @@ try {
 
   // --- chords that are not bound leave the model alone ----------------------
   await press("1", "Digit1", 49, META | SHIFT);
-  await press("4", "Digit4", 52);
+  await press("5", "Digit5", 53);
   await sleep(1500);
   s = await agentState(SID);
-  check(isModel(s, "zai", "glm-5.3-flash", "max"), "cmd+shift+1 and cmd+4 change nothing", JSON.stringify({ model: s.state?.model, level: s.state?.thinkingLevel }));
+  check(isModel(s, "zai", "glm-5.3-flash", "max"), "cmd+shift+1 and cmd+5 change nothing", JSON.stringify({ model: s.state?.model, level: s.state?.thinkingLevel }));
 
   // --- new (unsaved) session page: the choice sticks like a picker pick, no session yet ---
   // The app's own "new session" URL is /?cwd=<dir>; a bare / reopens the last session.

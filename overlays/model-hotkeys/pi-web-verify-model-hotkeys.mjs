@@ -53,7 +53,7 @@ if (!(html.includes(TAG) || INJECT) || !jsServed) {
   console.log("WARN  continuing with --inject: this tests the local script in a fresh page, NOT what your browser runs.\n");
 }
 if (jsServed) console.log("PASS  overlay is served by pi-web (tag in HTML: " + html.includes(TAG) + ")");
-const expected = ["meridian-agy/gemini-helium@xhigh", "zai/glm-5.4@max", "zai/glm-5.3-flash@max"];
+const expected = ["meridian-agy/gemini-helium@xhigh", "zai/glm-5.4@max", "zai/glm-5.3-flash@max", "meridian-agy/gemini-4-neon@xhigh"];
 const wantTxt = readFileSync(new URL("./pi-web-model-hotkeys.txt", import.meta.url), "utf8");
 if (!INJECT) check(txtServed.replace(/\r/g, "") === wantTxt.replace(/\r/g, ""), "served bindings file equals the repo copy", txtServed ? "" : "not served");
 
@@ -151,10 +151,10 @@ try {
 
   // A chord's named modifiers are true, every other one false.
   const lk = async (mods, key) => JSON.parse(await evalJs(`JSON.stringify((window.__piWebModelHotkeys.lookup({ctrl:${mods.includes("ctrl")},alt:${mods.includes("alt")},shift:${mods.includes("shift")},meta:${mods.includes("cmd")},key:${JSON.stringify(key)},code:${JSON.stringify(key)}})||{}).label || null)`));
-  const l1 = await lk(["cmd"], "1"), l2 = await lk(["cmd"], "2"), l3 = await lk(["cmd"], "3");
-  check(l1 === "gemini-helium · xhigh" && l2 === "glm-5.4 · max" && l3 === "glm-5.3-flash · max", "cmd+1/2/3 resolve to helium·xhigh, glm-5.4·max, glm-5.3-flash·max", JSON.stringify({ l1, l2, l3 }));
-  const s1 = await lk(["cmd", "shift"], "1"), c1 = await lk(["ctrl"], "1"), f4 = await lk(["cmd"], "4");
-  check(s1 === null && c1 === null && f4 === null, "other chords are left alone", JSON.stringify({ s1, c1, f4 }));
+  const l1 = await lk(["cmd"], "1"), l2 = await lk(["cmd"], "2"), l3 = await lk(["cmd"], "3"), l4 = await lk(["cmd"], "4");
+  check(l1 === "gemini-helium · xhigh" && l2 === "glm-5.4 · max" && l3 === "glm-5.3-flash · max" && l4 === "gemini-4-neon · xhigh", "cmd+1/2/3/4 resolve to helium·xhigh, glm-5.4·max, glm-5.3-flash·max, neon·xhigh", JSON.stringify({ l1, l2, l3, l4 }));
+  const s1 = await lk(["cmd", "shift"], "1"), c1 = await lk(["ctrl"], "1"), f5 = await lk(["cmd"], "5");
+  check(s1 === null && c1 === null && f5 === null, "other chords are left alone", JSON.stringify({ s1, c1, f5 }));
 
   // Wiring: a chord to a provider that does not exist, pressed as a trusted key on
   // the focused composer. The app's own set_model POST must appear at the gate (and
