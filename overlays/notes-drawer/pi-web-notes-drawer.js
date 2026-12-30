@@ -64,8 +64,15 @@
       if (!res.ok) return null;
       const cfg = await res.json();
       if (cfg && typeof cfg.vaultRoot === "string" && cfg.vaultRoot) {
+        const vaultRoot = cfg.vaultRoot.replace(/\/+$/, "");
         notesConfig = {
-          vaultRoot: cfg.vaultRoot.replace(/\/+$/, ""),
+          vaultRoot,
+          roots:
+            Array.isArray(cfg.roots) && cfg.roots.length > 0
+              ? cfg.roots
+                  .map((r) => ({ id: r?.id ?? null, root: String(r?.root ?? "").replace(/\/+$/, "") }))
+                  .filter((r) => r.root)
+              : [{ id: null, root: vaultRoot }],
           excluded: Array.isArray(cfg.excluded) ? cfg.excluded : [],
           noteExtensions: Array.isArray(cfg.noteExtensions)
             ? cfg.noteExtensions.map((e) => String(e).toLowerCase())
@@ -198,9 +205,11 @@
     }
 
     absPath = normalizePosixPath(absPath);
-    const prefix = `${notesConfig.vaultRoot}/`;
-    if (!absPath.startsWith(prefix)) return null;
-    const relPath = absPath.slice(prefix.length);
+    const roots = notesConfig.roots || [{ id: null, root: notesConfig.vaultRoot }];
+    const match = roots.find((r) => absPath.startsWith(`${r.root}/`));
+    if (!match) return null;
+    const rest = absPath.slice(match.root.length + 1);
+    const relPath = match.id ? `${match.id}/${rest}` : rest;
     if (!relPath || relPath.includes("\0") || relPath.includes("\\")) return null;
 
     const segs = relPath.split("/");
